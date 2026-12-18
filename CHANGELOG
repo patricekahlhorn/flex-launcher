@@ -1,3 +1,12 @@
+Unreleased
+- Add settings screen (:settings special command) to add, remove and reorder menu entries
+- Rasterize SVG icons at the icon size so they stay sharp
+- Fix launcher closing on button down: :quit now waits until the key/button is released
+- Fix crash when the display reports an unknown refresh rate
+- Linux: Launch applications in their own transient systemd scope via D-Bus
+- Linux (GNOME): Switch to an already running application instead of starting a new instance, using the run-or-raise extension's D-Bus interface if available
+- Linux: Prefer native Wayland again (via SDL hint, so it isn't inherited by launched applications)
+
 v2.2 (2024-11-24)
 - Make application timeout configurable
 - Add WrapEntries feature

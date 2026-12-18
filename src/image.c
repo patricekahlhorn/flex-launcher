@@ -141,18 +141,16 @@ SDL_Texture *load_texture(SDL_Surface *surface)
     return texture;
 }
 
-// A function to rasterize an SVG from an existing text buffer
-SDL_Texture *rasterize_svg(char *buffer, int w, int h, SDL_Rect *rect)
+// A function to rasterize a parsed SVG image into a texture. The image is freed.
+static SDL_Texture *rasterize_svg_image(NSVGimage *image, int w, int h, SDL_Rect *rect)
 {
-    NSVGimage *image = NULL;
     unsigned char *pixel_buffer = NULL;
     int width, height, pitch;
     float scale;
 
-    // Parse SVG to NSVGimage struct
-    image = nsvgParse(buffer, "px", 96.0f);
-    if (image == NULL) {
-        log_error("could not open SVG image.");
+    if (image->width <= 0.0f || image->height <= 0.0f) {
+        log_error("SVG image has no size");
+        nsvgDelete(image);
         return NULL;
     }
 
@@ -183,6 +181,7 @@ SDL_Texture *rasterize_svg(char *buffer, int w, int h, SDL_Rect *rect)
     pixel_buffer = malloc((size_t) (4*width*height));
     if (pixel_buffer == NULL) {
         log_error("Could not alloc SVG pixel buffer.");
+        nsvgDelete(image);
         return NULL;
     }
 
@@ -204,6 +203,43 @@ SDL_Texture *rasterize_svg(char *buffer, int w, int h, SDL_Rect *rect)
     SDL_FreeSurface(surface);
     nsvgDelete(image);
     return texture;
+}
+
+// A function to rasterize an SVG from an existing text buffer
+SDL_Texture *rasterize_svg(char *buffer, int w, int h, SDL_Rect *rect)
+{
+    NSVGimage *image = nsvgParse(buffer, "px", 96.0f);
+    if (image == NULL) {
+        log_error("could not open SVG image.");
+        return NULL;
+    }
+    return rasterize_svg_image(image, w, h, rect);
+}
+
+// A function to rasterize an SVG file
+SDL_Texture *rasterize_svg_from_file(const char *path, int w, int h, SDL_Rect *rect)
+{
+    NSVGimage *image = nsvgParseFromFile(path, "px", 96.0f);
+    if (image == NULL) {
+        log_error("Could not open SVG image %s", path);
+        return NULL;
+    }
+    return rasterize_svg_image(image, w, h, rect);
+}
+
+// A function to load an icon. SVG icons are rasterized at the given width so
+// they stay sharp, other formats are loaded at their native size.
+SDL_Texture *load_icon_texture(const char *path, int size)
+{
+    if (path == NULL)
+        return NULL;
+    size_t length = strlen(path);
+    if (length > 4 && !SDL_strcasecmp(path + length - 4, ".svg")) {
+        SDL_Texture *texture = rasterize_svg_from_file(path, size, -1, NULL);
+        if (texture != NULL)
+            return texture;
+    }
+    return load_texture_from_file(path);
 }
 
 // A function to render the highlight for the buttons

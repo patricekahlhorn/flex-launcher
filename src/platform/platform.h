@@ -4,7 +4,16 @@
 #define FILE_MODE_WRITE "w"
 #endif
 
+// An installed application that can be added to a menu
+typedef struct {
+    char *name;
+    char *icon_path;
+    char *cmd;
+} AppInfo;
+
 // Abstracted platform function prototypes
+AppInfo *scan_applications(size_t *num_apps);
+void free_applications(AppInfo *apps, size_t num_apps);
 bool file_exists(const char *path);
 bool directory_exists(const char *path);
 void get_region(char *buffer);

@@ -14,6 +14,7 @@
 #include "util.h"
 #include "debug.h"
 #include "clock.h"
+#include "editor.h"
 #include "platform/platform.h"
 
 static void init_sdl(void);
@@ -38,6 +39,8 @@ static void draw_screen(void);
 static void handle_keypress(SDL_Keysym *key);
 static void execute_command(const char *command);
 static void poll_gamepad(void);
+static bool input_held(void);
+static bool gamepad_control_pressed(GamepadControl *control);
 static void init_gamepad(Gamepad **gamepad, int device_index);
 static void connect_gamepad(int device_index, bool open, bool raise_error);
 static void disconnect_gamepad(int id, bool disconnect, bool remove);
@@ -129,6 +132,7 @@ Config config = {
     .on_launch                        = ON_LAUNCH_BLANK,
     .debug                            = false,
     .exe_path                         = NULL,
+    .config_path                      = NULL,
     .first_menu                       = NULL,
     .num_menus                        = 0,
     .clock_enabled                    = DEFAULT_CLOCK_ENABLED,
@@ -187,6 +191,7 @@ Geometry geo;
 Uint32 refresh_period;
 Uint32 delay_period;
 Uint32 repeat_period;
+SDL_Keycode suppressed_key            = SDLK_UNKNOWN;
 
 
 // A function to initialize SDL
@@ -196,6 +201,16 @@ static void init_sdl()
     Uint32 sdl_flags = SDL_INIT_VIDEO;
 #ifdef __unix__
     SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
+
+    // Prefer native Wayland over XWayland. XWayland may have to be started on
+    // demand (slow startup), and with HiDPI scaling it can report the native
+    // resolution, which makes everything appear too small. A hint is used
+    // instead of the SDL_VIDEODRIVER environment variable so that it isn't
+    // inherited by launched applications.
+#ifdef SDL_HINT_VIDEODRIVER
+    if (getenv("SDL_VIDEODRIVER") == NULL && getenv("WAYLAND_DISPLAY") != NULL)
+        SDL_SetHint(SDL_HINT_VIDEODRIVER, "wayland,x11");
+#endif
 #endif
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, config.inhibit_os_screensaver ? "0" : "1");
@@ -207,6 +222,10 @@ static void init_sdl()
         log_fatal("Could not initialize SDL\n%s", SDL_GetError());
 
     SDL_GetDesktopDisplayMode(0, &display_mode);
+
+    // Some drivers report an unknown (0) refresh rate
+    if (display_mode.refresh_rate <= 0)
+        display_mode.refresh_rate = DEFAULT_REFRESH_RATE;
     geo.screen_width = display_mode.w;
     geo.screen_height = display_mode.h;
     refresh_period = 1000 / (Uint32) display_mode.refresh_rate;
@@ -353,6 +372,7 @@ static void cleanup()
     free(config.background_image);
     free(config.title_font_path);
     free(config.exe_path);
+    free(config.config_path);
     free(config.slideshow_directory);
     free(config.clock_font_path);
     free(config.gamepad_mappings_file);
@@ -648,8 +668,8 @@ static void render_buttons(Menu *menu)
     Entry *entry;
     int h;
     for (entry = menu->first_entry; entry != NULL; entry = entry->next) {
-        entry->icon = load_texture_from_file(entry->icon_path);
-        entry->icon_selected = (entry->icon_selected_path != NULL) ? load_texture_from_file(entry->icon_selected_path) : NULL;
+        entry->icon = load_icon_texture(entry->icon_path, config.icon_size);
+        entry->icon_selected = load_icon_texture(entry->icon_selected_path, config.icon_size);
         if (config.titles_enabled) {
             entry->title_texture = render_text_texture(entry->title, &title_info, &entry->text_rect, &h);
             if (config.title_oversize_mode == OVERSIZE_SHRINK && h != geo.font_height)
@@ -757,7 +777,8 @@ static void draw_screen()
 {
     // Draw background
     SDL_RenderClear(renderer);
-    if (!(state.application_launching && config.on_launch == ON_LAUNCH_BLANK)) {
+    bool blank = state.application_launching && config.on_launch == ON_LAUNCH_BLANK;
+    if (!blank) {
         if (config.background_mode == BACKGROUND_IMAGE || config.background_mode == BACKGROUND_SLIDESHOW)
             SDL_RenderCopy(renderer, background_texture, NULL, NULL);
 
@@ -767,7 +788,12 @@ static void draw_screen()
         // Draw background overlay
         if (config.background_overlay)
             SDL_RenderCopy(renderer, background_overlay, NULL, NULL);
-
+    }
+    if (blank)
+        SDL_RenderFillRect(renderer, NULL);
+    else if (editor_active())
+        editor_render();
+    else {
         // Draw scroll indicators
         if (config.scroll_indicators &&
         (current_menu->page*config.max_buttons + (unsigned int) geo.num_buttons) <= (current_menu->num_entries - 1))
@@ -806,8 +832,6 @@ static void draw_screen()
         if (state.screensaver_active)
             SDL_RenderCopy(renderer, screensaver->texture, NULL, NULL);
     }
-    else
-        SDL_RenderFillRect(renderer, NULL);
 
     // Output to screen
     SDL_RenderPresent(renderer);
@@ -848,14 +872,21 @@ static void execute_command(const char *command)
             load_menu(default_menu, false, true);
         else if (!strcmp(special_command, SCMD_BACK))
             load_back_menu(current_menu);
-        else if (!strcmp(special_command, SCMD_QUIT))
-            quit(EXIT_SUCCESS);
+        else if (!strcmp(special_command, SCMD_QUIT)) {
+            // Defer quitting until the triggering key/button is released,
+            // so the release event doesn't leak into another application
+            state.quit_requested = true;
+        }
         else if (!strcmp(special_command, SCMD_SHUTDOWN))
             scmd_shutdown();
         else if (!strcmp(special_command, SCMD_RESTART))
             scmd_restart();
         else if (!strcmp(special_command, SCMD_SLEEP))
             scmd_sleep();
+        else if (!strcmp(special_command, SCMD_SETTINGS)) {
+            if (!editor_open())
+                log_error("Could not open settings screen");
+        }
     }
 
     // Launch external application
@@ -961,41 +992,32 @@ static void disconnect_gamepad(int id, bool disconnect, bool remove)
     }
 }
 
+// A function to check if a gamepad control is pressed on any connected gamepad
+static bool gamepad_control_pressed(GamepadControl *control)
+{
+    for (Gamepad *gamepad = gamepads; gamepad != NULL; gamepad = gamepad->next) {
+        if (control->type == TYPE_AXIS_POS || control->type == TYPE_AXIS_NEG) {
+            int value_multiplier = control->type == TYPE_AXIS_POS ? 1 : -1;
+            if (value_multiplier*SDL_GameControllerGetAxis(gamepad->controller, control->index) > GAMEPAD_DEADZONE)
+                return true;
+        }
+        else if (control->type == TYPE_BUTTON) {
+            if (SDL_GameControllerGetButton(gamepad->controller, control->index))
+                return true;
+        }
+    }
+    return false;
+}
+
 // A function to poll the connected gamepad for commands
 static void poll_gamepad()
 {
-    int value_multiplier; // Handles positive or negative axis
-    bool pressed;
     for (GamepadControl *i = gamepad_controls; i != NULL; i = i->next) {
-        pressed = false;
-        for (Gamepad *gamepad = gamepads; gamepad != NULL; gamepad = gamepad->next) {
-
-            // Check if axis value exceeds dead zone
-            if (i->type == TYPE_AXIS_POS || i->type == TYPE_AXIS_NEG) {
-                if (i->type == TYPE_AXIS_POS)
-                    value_multiplier = 1;
-                else if (i->type == TYPE_AXIS_NEG)
-                    value_multiplier = -1;
-                if (value_multiplier*SDL_GameControllerGetAxis(gamepad->controller, i->index) > GAMEPAD_DEADZONE) {
-                    i->repeat++;
-                    pressed = true;
-                    break;
-                }
-            }
-
-            // Check buttons
-            else if (i->type == TYPE_BUTTON) {
-                if (SDL_GameControllerGetButton(gamepad->controller, i->index)) {
-                    i->repeat++;
-                    pressed = true;
-                    break;
-                }
-            }
-        }
-        if (!pressed) {
+        if (!gamepad_control_pressed(i)) {
             i->repeat = 0;
             continue;
         }
+        i->repeat++;
 
         // Execute command if first press or valid repeat
         if (i->repeat == 1) {
@@ -1009,6 +1031,45 @@ static void poll_gamepad()
             i->repeat -= repeat_period;
         }
     }
+}
+
+// A function called when the settings screen is closed
+void editor_closed(bool menus_changed, SDL_Keycode key)
+{
+    // Ignore the key or buttons that closed the editor until they are released,
+    // so they don't trigger a command in the launcher
+    suppressed_key = key;
+    if (gamepads != NULL) {
+        for (GamepadControl *i = gamepad_controls; i != NULL; i = i->next) {
+            if (gamepad_control_pressed(i))
+                i->repeat = delay_period + 1;
+        }
+    }
+
+    // Reload the current menu, its entries may have changed
+    if (menus_changed)
+        load_menu(current_menu, false, true);
+    ticks.last_input = ticks.main;
+}
+
+// A function to check if any keyboard key, mouse button, or gamepad control is held down
+static bool input_held()
+{
+    int num_keys;
+    const Uint8 *keys = SDL_GetKeyboardState(&num_keys);
+    for (int i = 0; i < num_keys; i++) {
+        if (keys[i])
+            return true;
+    }
+    if (SDL_GetMouseState(NULL, NULL))
+        return true;
+    if (gamepads != NULL) {
+        for (GamepadControl *i = gamepad_controls; i != NULL; i = i->next) {
+            if (i->repeat)
+                return true;
+        }
+    }
+    return false;
 }
 
 // A function to update the slideshow
@@ -1219,7 +1280,7 @@ int main(int argc, char *argv[])
 
     // Parse config file for settings and menu entries
     parse_config_file(config_file_path);
-    free(config_file_path);
+    config.config_path = config_file_path;
 
     // Get default menu
     if (config.default_menu == NULL)
@@ -1362,12 +1423,23 @@ int main(int argc, char *argv[])
                     break;
 
                 case SDL_KEYDOWN:
+                    if (editor_active()) {
+                        editor_handle_event(&event);
+                        break;
+                    }
+                    if (event.key.repeat && event.key.keysym.sym == suppressed_key)
+                        break;
                     ticks.last_input = ticks.main;
                     handle_keypress(&event.key.keysym);
                     break;
+
+                case SDL_KEYUP:
+                    if (event.key.keysym.sym == suppressed_key)
+                        suppressed_key = SDLK_UNKNOWN;
+                    break;
                 
                 case SDL_MOUSEBUTTONDOWN:
-                    if (config.mouse_select && event.button.button == SDL_BUTTON_LEFT) {
+                    if (config.mouse_select && event.button.button == SDL_BUTTON_LEFT && !editor_active()) {
                         ticks.last_input = ticks.main;
                         execute_command(current_entry->cmd);
                     }
@@ -1431,11 +1503,15 @@ int main(int argc, char *argv[])
 
         // Post-event loop updates
         if (!(state.application_running || state.application_launching)) {
-            if (gamepads != NULL)
+            if (editor_active())
+                editor_update();
+            else if (gamepads != NULL)
                 poll_gamepad();
+            if (state.quit_requested && !input_held())
+                quit(EXIT_SUCCESS);
             if (config.background_mode == BACKGROUND_SLIDESHOW)
                 update_slideshow();
-            if (config.screensaver_enabled)
+            if (config.screensaver_enabled && !editor_active())
                 update_screensaver();
             if (config.clock_enabled)
                 update_clock(false);

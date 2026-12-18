@@ -14,6 +14,7 @@
 
 // Launcher parameters
 #define MIN_FPS_LIMIT 10
+#define DEFAULT_REFRESH_RATE 60
 #define MIN_ICON_SIZE 32
 #define MAX_ICON_SIZE 1024
 #define MIN_RX_SIZE 0
@@ -52,6 +53,7 @@
 #define SCMD_SHUTDOWN ":shutdown"
 #define SCMD_RESTART ":restart"
 #define SCMD_SLEEP ":sleep"
+#define SCMD_SETTINGS ":settings"
 
 typedef enum {
     MODE_SETTING_BACKGROUND,
@@ -122,6 +124,7 @@ typedef struct {
     bool screensaver_transition;
     bool clock_rendering;
     bool clock_ready;
+    bool quit_requested;
 } State;
 
 // Timing information
@@ -293,6 +296,7 @@ typedef struct {
     char *gamepad_mappings_file;
     bool debug;
     char *exe_path;
+    char *config_path;
     Menu *first_menu;
     size_t num_menus;
     bool clock_enabled;
@@ -316,4 +320,5 @@ typedef struct {
 void quit_slideshow(void);
 void set_draw_color(void);
 void quit(int status);
+void editor_closed(bool menus_changed, SDL_Keycode key);
 void print_version(FILE *stream);

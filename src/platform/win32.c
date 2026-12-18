@@ -338,3 +338,16 @@ static UINT sdl_to_win32_keycode(SDL_Keycode keycode)
     }
     return 0;
 }
+
+// Scanning for installed applications is not implemented on Windows yet
+AppInfo *scan_applications(size_t *num_apps)
+{
+    *num_apps = 0;
+    return NULL;
+}
+
+void free_applications(AppInfo *apps, size_t num_apps)
+{
+    UNUSED(apps);
+    UNUSED(num_apps);
+}

@@ -16,6 +16,7 @@ title: Configuration
 3. [Creating Menus](#creating-menus)
     - [Special Commands](#special-commands)
     - [Desktop Files (Linux Only)](#desktop-files-linux-only)
+    - [Settings Screen](#settings-screen)
 4. [Clock](#clock)
 5. [Screensaver](#screensaver)
 6. [Hotkeys](#hotkeys)
@@ -430,6 +431,9 @@ Restart the computer.<sup>1</sup>
 #### :sleep
 Put the computer to sleep.<sup>1</sup>
 
+#### :settings
+Open the [settings screen](#settings-screen), where you can choose which applications are shown in each menu.
+
 <sup>1</sup> *Linux: Works in systemd-based distros only. Non-systemd distro users need to implement the command manually for their init system.*
 
 ### Desktop Files (Linux Only)
@@ -440,6 +444,37 @@ Some .desktop files contain "Actions", which affect how the program is launched.
 ```
 Entry1=Steam;/path/to/steamicon.png;/usr/share/applications/steam.desktop;BigPicture
 ```
+
+#### systemd Scopes
+On systemd-based distros, Flex Launcher starts each application in its own transient systemd scope (named like `app-flex\x2dlauncher-steam-1234.scope`) by calling `StartTransientUnit` on the systemd user manager over D-Bus. This is the same way desktop environments launch applications: the application gets its own cgroup instead of sharing the launcher's, so it shows up separately in tools like `systemctl --user status` and `systemd-cgtop`. If the D-Bus user session bus is not available, applications are started as child processes as before.
+
+#### Switching to Running Applications (GNOME)
+If the [run-or-raise](https://github.com/CZ-NIC/run-or-raise) GNOME Shell extension is installed with its D-Bus interface enabled (`dbus` setting), Flex Launcher uses it for .desktop file entries: if a window of the application is already open, it is brought to the front instead of starting a new instance, like the GNOME dash does. A window matches if its class is exactly one of: the `StartupWMClass` of the .desktop file, the desktop file name without `.desktop`, or the program from the `Exec` line (for Flatpaks, the `--command` value), each also in lowercase. Several are tried because `StartupWMClass` is often wrong (for example, Jellyfin Desktop's window class is `jellyfin-desktop`). If no window matches, the extension starts the application through GNOME Shell. Desktop actions, and .desktop files outside the applications directories, are started with their command in a transient systemd scope (`systemd-run --user --scope`). Without the extension, applications are launched as usual.
+
+### Settings Screen
+The settings screen lets you add, remove and reorder the entries of every menu from within the launcher, using a gamepad or keyboard. Open it with the `:settings` special command, for example from a hotkey, a gamepad button or a menu entry:
+```ini
+[Hotkeys]
+Hotkey2=#4000003A;:settings
+
+[Gamepad]
+ButtonStart=:settings
+```
+
+The settings screen has these controls, independent from the [Gamepad Controls](#gamepad-controls) settings:
+
+| Action | Gamepad | Keyboard |
+| --- | --- | --- |
+| Navigate | D-Pad Up/Down, Left Stick | Up/Down, Home/End |
+| Page up/down | LB/RB, D-Pad Left/Right | Page Up/Page Down, Left/Right |
+| Open, move/drop an entry, add an application | A | Enter |
+| Back | B | Backspace, Esc, AC Back (remote) |
+| Remove an entry | X | Delete, X |
+| Save and exit | Start | S |
+
+To add an application, open a menu and select "+ Add application". Linux only: the list shows the applications installed on the system, found from their .desktop files. The entry uses the application's icon from the icon theme, or a generic icon if the application has none.
+
+When you save, only the sections of the menus you changed are rewritten in the config file. Their entries are renamed to `Entry1`, `Entry2`, etc., and lines in those sections that are not valid entries are removed. Comments and all other sections are kept. A copy of the previous file is saved as `config.ini.bak`. If the config file can't be written, for example because it is the system-wide config, it is saved to `~/.config/flex-launcher/config.ini` instead. That file takes priority over the system-wide one the next time Flex Launcher starts.
 
 ## Clock
 Flex Launcher contains a clock widget, which displays the current time, and, optionally, the current date. The following settings may be used to control the behavior of the clock.
